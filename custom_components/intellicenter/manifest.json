@@ -9,7 +9,7 @@
     "issue_tracker": "https://github.com/dwradcliffe/intellicenter/issues",
     "quality_scale": "gold",
     "requirements": [],
-    "version": "2.1.0",
+    "version": "2.1.1rc1",
     "zeroconf": [
         { "type":"_http._tcp.local.", "name":"pentair*" }
       ]
