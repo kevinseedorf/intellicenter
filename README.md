@@ -1,5 +1,7 @@
 # Pentair Intellicenter for Home Assistant
 
+> **Development branch.** See [Reliability testing](RELIABILITY.md) for scope, upstream contributions and limitations. The installation instructions below refer to upstream.
+
 [![hacs][hacsbadge]][hacs]
 [![GitHub Release][releases-shield]][releases]
 

@@ -98,12 +98,12 @@ async def test_system_creates_vacation_mode_switch(
     assert added[0].entity_registry_enabled_default is False
 
 
-def test_pool_circuit_turn_on_off(mock_config_entry, mock_controller, pool_object_factory):
+async def test_pool_circuit_turn_on_off(mock_config_entry, mock_controller, pool_object_factory):
     obj = pool_object_factory("C0002", "CIRCUIT", "GENERIC", SNAME="Air Blower", STATUS="OFF")
     entity = PoolCircuit(mock_config_entry, mock_controller, obj)
 
-    entity.turn_on()
+    await entity.async_turn_on()
     mock_controller.requestChanges.assert_called_with("C0002", {"STATUS": "ON"}, waitForResponse=False)
 
-    entity.turn_off()
+    await entity.async_turn_off()
     mock_controller.requestChanges.assert_called_with("C0002", {"STATUS": "OFF"}, waitForResponse=False)

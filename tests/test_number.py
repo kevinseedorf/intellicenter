@@ -86,7 +86,7 @@ async def test_setup_no_intellichlor_present(hass, mock_config_entry, setup_inte
     assert added == []
 
 
-def test_pool_number_entity_value_and_set_value(
+async def test_pool_number_entity_value_and_set_value(
     mock_config_entry, mock_controller, pool_object_factory
 ):
     obj = pool_object_factory(
@@ -106,7 +106,7 @@ def test_pool_number_entity_value_and_set_value(
     assert entity.native_max_value == 100
     assert entity.native_step == 1
 
-    entity.set_native_value(30.0)
+    await entity.async_set_native_value(30.0)
 
     mock_controller.requestChanges.assert_called_once_with(
         "CHEM01", {PRIM_ATTR: "30"}, waitForResponse=False

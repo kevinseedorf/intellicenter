@@ -73,18 +73,18 @@ async def test_light_show_aggregates_children_color_effect_support(
     assert show._lightEffects == LIGHTS_EFFECTS
 
 
-def test_light_is_on_and_turn_on_off(mock_config_entry, mock_controller, pool_object_factory):
+async def test_light_is_on_and_turn_on_off(mock_config_entry, mock_controller, pool_object_factory):
     obj = pool_object_factory("C0005", "CIRCUIT", "GLOW", SNAME="Pool Light", STATUS="OFF")
     entity = PoolLight(mock_config_entry, mock_controller, obj, LIGHTS_EFFECTS)
 
     assert entity.is_on is False
 
-    entity.turn_on()
+    await entity.async_turn_on()
     mock_controller.requestChanges.assert_called_with(
         "C0005", {STATUS_ATTR: "ON"}, waitForResponse=False
     )
 
-    entity.turn_off()
+    await entity.async_turn_off()
     mock_controller.requestChanges.assert_called_with(
         "C0005", {STATUS_ATTR: "OFF"}, waitForResponse=False
     )

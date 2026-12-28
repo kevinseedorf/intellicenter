@@ -257,3 +257,28 @@ class TestPoolEntity:
         # bails out before touching availability/state when the object disappeared
         assert entity._poolObject is None
         entity.async_write_ha_state.assert_not_called()
+
+
+async def test_failed_platform_unload_preserves_handler_for_retry(hass, mock_config_entry):
+    from custom_components.intellicenter import async_unload_entry
+
+    handler = MagicMock()
+    hass.data[DOMAIN] = {mock_config_entry.entry_id: handler}
+    with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
+        assert not await async_unload_entry(hass, mock_config_entry)
+    assert hass.data[DOMAIN][mock_config_entry.entry_id] is handler
+    handler.stop.assert_not_called()
+    hass.data.pop(DOMAIN)
+
+
+async def test_worker_control_runs_on_event_loop(hass, mock_config_entry, mock_controller, pool_object_factory):
+    import asyncio
+
+    obj = pool_object_factory("C0006", "CIRCUIT", "POOL", SNAME="Pool", STATUS="OFF")
+    entity = PoolEntity(mock_config_entry, mock_controller, obj)
+    entity.hass = hass
+    loops = []
+    mock_controller.requestChanges.side_effect = lambda *a, **kw: loops.append(asyncio.get_running_loop())
+    await hass.async_add_executor_job(entity.requestChanges, {"STATUS": "ON"})
+    await hass.async_block_till_done()
+    assert loops == [hass.loop]

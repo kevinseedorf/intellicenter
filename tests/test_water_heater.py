@@ -122,10 +122,10 @@ def test_temperature_properties(mock_config_entry, mock_controller, pool_model, 
     assert heater.target_temperature == 84.0
 
 
-def test_set_temperature_requests_change(mock_config_entry, mock_controller, pool_model, pool_object_factory):
+async def test_set_temperature_requests_change(mock_config_entry, mock_controller, pool_model, pool_object_factory):
     heater = _make_water_heater(mock_config_entry, mock_controller, pool_model, pool_object_factory)
 
-    heater.set_temperature(**{ATTR_TEMPERATURE: 86.0})
+    await heater.async_set_temperature(**{ATTR_TEMPERATURE: 86.0})
 
     mock_controller.requestChanges.assert_called_once_with(
         "B1101", {"LOTMP": "86"}, waitForResponse=False
@@ -139,15 +139,15 @@ def test_current_operation_and_operation_list(mock_config_entry, mock_controller
     assert heater.operation_list == [STATE_OFF, "Gas Heater"]
 
 
-def test_set_operation_mode_to_heater_and_off(mock_config_entry, mock_controller, pool_model, pool_object_factory):
+async def test_set_operation_mode_to_heater_and_off(mock_config_entry, mock_controller, pool_model, pool_object_factory):
     heater = _make_water_heater(mock_config_entry, mock_controller, pool_model, pool_object_factory)
 
-    heater.set_operation_mode(STATE_OFF)
+    await heater.async_set_operation_mode(STATE_OFF)
     mock_controller.requestChanges.assert_called_with(
         "B1101", {"HEATER": NULL_OBJNAM}, waitForResponse=False
     )
 
-    heater.set_operation_mode("Gas Heater")
+    await heater.async_set_operation_mode("Gas Heater")
     mock_controller.requestChanges.assert_called_with(
         "B1101", {"HEATER": "H0001"}, waitForResponse=False
     )

@@ -1,5 +1,6 @@
 """Pentair IntelliCenter Integration."""
 import asyncio
+from functools import partial
 import logging
 from typing import Any, Optional
 
@@ -132,10 +133,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         @callback
         def disconnected(self, controller, exc):
-            """Handle updates from the Pentair system."""
-            _LOGGER.info(
-                f"disconnected from system: '{controller.systemInfo.propName}'"
+            """Handle the connection to the Pentair system being lost."""
+            # the system may drop the connection before it is even identified
+            name = (
+                controller.systemInfo.propName
+                if controller.systemInfo
+                else controller.host
             )
+            _LOGGER.info(f"disconnected from system: '{name}'")
             dispatcher.async_dispatcher_send(hass, self.CONNECTION_SIGNAL, False)
 
         @callback
@@ -154,13 +159,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         hass.data[DOMAIN][entry.entry_id] = handler
 
-        # subscribe to Home Assistant STOP event to do some cleanup
-
-        async def on_hass_stop(event):
-            """Stop push updates when hass stops."""
+        @callback
+        def on_hass_stop(event):
+            """Stop the connection when Home Assistant shuts down."""
             handler.stop()
 
-        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, on_hass_stop)
+        entry.async_on_unload(
+            hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, on_hass_stop)
+        )
 
         return True
     except ConnectionRefusedError as err:
@@ -170,18 +176,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload IntelliCenter config entry."""
 
-    # Unload entities for this entry/device.
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not unload_ok:
+        return False
 
-    all(
-        await asyncio.gather(
-            *[
-                hass.config_entries.async_forward_entry_unload(entry, platform)
-                for platform in PLATFORMS
-            ]
-        )
-    )
-
-    # Cleanup
     handler = hass.data[DOMAIN].pop(entry.entry_id, None)
 
     _LOGGER.info(f"unloading integration {entry.entry_id}")
@@ -192,7 +190,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.data[DOMAIN]:
         del hass.data[DOMAIN]
 
-    return True
+    return unload_ok
 
 
 # -------------------------------------------------------------------------------------
@@ -305,13 +303,33 @@ class PoolEntity(Entity):
         return attributes
 
     def requestChanges(self, changes: dict) -> None:
-        """Request changes as key:value pairs to the associated Pool object."""
-        # since we don't care about waiting for the response we set waitForResponse to False
-        # whatever changes were requested will be reflected as an update if successful
-        # (also I found out there is no event loop in that thread for a Future would fail)
-        self._controller.requestChanges(
-            self._poolObject.objnam, changes, waitForResponse=False
-        )
+        """Request changes as key:value pairs to the associated Pool object.
+
+        We don't wait for the response: whatever changes were requested will be
+        reflected as an update if successful.
+
+        The connection to the system belongs to the event loop and asyncio
+        transports are not thread safe, so a request made from any other thread
+        is handed over to the loop instead of being written from that thread.
+        """
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:  # not in an event loop at all
+            running_loop = None
+
+        if self.hass is None or running_loop is self.hass.loop:
+            self._controller.requestChanges(
+                self._poolObject.objnam, changes, waitForResponse=False
+            )
+        else:
+            self.hass.loop.call_soon_threadsafe(
+                partial(
+                    self._controller.requestChanges,
+                    self._poolObject.objnam,
+                    changes,
+                    waitForResponse=False,
+                )
+            )
 
     def isUpdated(self, updates: dict[str, dict[str, str]]) -> bool:
         """Return true if the entity is updated by the updates from Intellicenter."""

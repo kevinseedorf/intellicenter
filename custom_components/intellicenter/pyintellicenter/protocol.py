@@ -1,14 +1,19 @@
 """Protocol for communicating with a Pentair system."""
 
 import asyncio
+import codecs
 import json
 import logging
 from queue import SimpleQueue
+import time
 
 _LOGGER = logging.getLogger(__name__)
 # _LOGGER.setLevel(logging.DEBUG)
 
 # ---------------------------------------------------------------------------
+
+
+MAX_QUEUE_SECONDS = 10.0
 
 
 class ICProtocol(asyncio.Protocol):
@@ -19,8 +24,9 @@ class ICProtocol(asyncio.Protocol):
     - receiving data from the transport and combining it into a proper json object
     - managing a 'only-one-request-out-one-the-wire' policy
     this is more a "works better that way" thand a real requirement as far as know
-    - sending regular (every 10s) 'ping' requests and closing the connection if 'pong'
-    replies are not received fast enough (we allow 2 outstanding which is generous)
+
+    Checking that the connection is still alive is done by the controller
+    (see BaseController._keepAlive).
     """
 
     def __init__(self, controller):
@@ -35,6 +41,14 @@ class ICProtocol(asyncio.Protocol):
 
         # buffer used to accumulate data received before splitting into lines
         self._lineBuffer = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._aborted = False
+
+        # when (time.monotonic()) the system last answered one of our requests,
+        # whether or not the answer could be matched to its request
+        # (notifications don't count: the system can push updates while our
+        # requests go unanswered)
+        self.lastResponse = None
 
         # state variable and queue for flow control
         # see sendRequest and responseReceived for details
@@ -56,30 +70,32 @@ class ICProtocol(asyncio.Protocol):
     def connection_lost(self, exc):
         """Handle the callback for connection lost."""
 
-        self._controller.connection_lost(exc)
+        if self._controller:
+            self._controller.connection_lost(exc)
+
+    def detach(self):
+        """Stop forwarding anything to the controller.
+
+        Used when the controller abandons this connection, so that late events
+        from it cannot affect a newer connection.
+        """
+        self._controller = None
 
     def data_received(self, data) -> None:
         """Handle the callback for data received."""
 
-        data = data.decode()
+        data = self._decoder.decode(data)
         _LOGGER.debug(f"PROTOCOL: received from transport: {data}")
 
-        # "packets" from Pentair are organized by lines
-        # so wait until at least a full line is received
-        self._lineBuffer += data
-
-        if not self._lineBuffer.endswith("\r\n"):
-            return
-
-        # there might have been more than one "packet" in our current buffer
-        # so let's split them
-
-        lines = str.split(self._lineBuffer, "\r\n")
-        self._lineBuffer = ""
+        # "packets" from Pentair are organized by lines: process every complete
+        # line as soon as it arrives and keep a trailing partial one for later.
+        # (A chunk can end in the middle of a message: waiting for the whole
+        # buffer to end with a line break held back the complete messages in
+        # front of it, including responses the flow control was waiting for.)
+        *lines, self._lineBuffer = (self._lineBuffer + data).split("\r\n")
 
         for line in lines:
             if line:
-                # and process each line individually
                 self.processMessage(line)
 
     def sendCmd(self, cmd: str, extra: dict = None) -> str:
@@ -90,7 +106,7 @@ class ICProtocol(asyncio.Protocol):
             dict.update(extra)
         self._msgID = self._msgID + 1
         packet = json.dumps(dict)
-        self.sendRequest(packet)
+        self.sendRequest(packet, control=cmd.upper() == "SETPARAMLIST")
 
         return str(msg_id)
 
@@ -100,44 +116,53 @@ class ICProtocol(asyncio.Protocol):
         )
         self._transport.write(request.encode())
 
-    def sendRequest(self, request: str) -> None:
+    def sendRequest(self, request: str, *, control: bool = False) -> None:
         """Either send the request to the wire or queue it for later."""
 
         # IntelliCenter seems to struggle to parse requests coming too fast
         # so we throttle back to one request on the wire at a time
         # see responseReceived() for the other side of the flow control
 
-        if self._out_pending == 0:
-            # nothing is progress, we can transmit the packet
+        if self._aborted:
+            raise ConnectionError("IntelliCenter connection is closing")
+        self._out_pending += 1
+        if self._out_pending == 1:
             self._writeToTransport(request)
         else:
-            # there is already something on the wire, let's queue the request
-            self._out_queue.put(request)
-
-        # and count the new request as pending
-        self._out_pending += 1
+            deadline = time.monotonic() + MAX_QUEUE_SECONDS if control else None
+            self._out_queue.put((request, deadline))
 
     def responseReceived(self) -> None:
-        """Handle the flow control part of a received rsponse."""
-
-        # we know that a response has been received
-        # so, if we have a pending request in the queue
-        # we can write it to our transport
-        if not self._out_queue.empty():
-            request = self._out_queue.get()
-            self._writeToTransport(request)
-        # no matter what, we have now one less request pending
-        if self._out_pending:
-            self._out_pending -= 1
+        """Advance the queue without releasing stale controls after a stall."""
+        if self._aborted or not self._out_pending:
+            return
+        self._out_pending -= 1
+        if self._out_queue.empty():
+            return
+        request, deadline = self._out_queue.get()
+        if deadline is not None and time.monotonic() >= deadline:
+            # Do not skip one step in an ordered sequence and run its successors.
+            # connection_lost fails remaining waiters and initiates recovery.
+            _LOGGER.warning("Queued control expired, discarding pending requests")
+            self._aborted = True
+            self._out_queue = SimpleQueue()
+            self._out_pending = 0
+            self._transport.abort()
+            return
+        self._writeToTransport(request)
 
     def processMessage(self, message: str) -> None:
         """Process a given message from IntelliCenter."""
 
         _LOGGER.debug(f"PROTOCOL: processMessage {message}")
 
+        if self._aborted or not self._controller:
+            return
+
         # if message is 'pong', response for a previous 'ping'
         # do nothing except noting a response was received
         if message == "pong":
+            self.lastResponse = time.monotonic()
             self.responseReceived()
             self._num_unacked_pings -= 1
             _LOGGER.debug("ping acknowledged")
@@ -164,6 +189,7 @@ class ICProtocol(asyncio.Protocol):
             # a request (as opposed to a 'notification')
             # if so, we also not that a response was received
             if response:
+                self.lastResponse = time.monotonic()
                 self.responseReceived()
 
             # let's pass our message back to the controller for handling its semantic...
